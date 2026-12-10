@@ -235,7 +235,7 @@ module.exports = class UserInviteHelper {
 							const findEntityType = prunedEntities.find((prunedEntity) => prunedEntity.value == key)
 							service = findEntityType.meta.service
 							endPoint = findEntityType.meta.endPoint
-							if (findEntityType.data_type === 'ARRAY') {
+							if (findEntityType.data_type === 'ARRAY' || findEntityType.data_type === 'ARRAY[STRING]') {
 								// Split comma-separated values and add each as a unique value
 								item[key].split(',').forEach((subrole) => uniqueValues.add(subrole.trim()))
 							} else {
