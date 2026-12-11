@@ -134,7 +134,17 @@ const clearInternalCache = async (key) => {
 	}
 }
 
+/**
+ * Push an event for brac-utility-service (notification emails); it already consumes this topic.
+ * @param {Object} message - { eventId, eventType, tenantCode, ...event data }
+ */
+const pushUtilityEvent = async (message) => {
+	const topic = process.env.UTILITY_EVENTS_TOPIC || 'session-enrollment-topic'
+	return await pushPayloadToKafka({ topic, messages: [{ value: JSON.stringify(message) }] })
+}
+
 module.exports = {
+	pushUtilityEvent,
 	pushEmailToKafka,
 	clearInternalCache,
 	pushUserEventsToKafka,

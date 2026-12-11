@@ -40,6 +40,12 @@ const { eventBroadcaster } = require('@helpers/eventBroadcaster')
 const { generateUniqueUsername } = require('@utils/usernameGenerator')
 const responses = require('@helpers/responses')
 const userHelper = require('@helpers/userHelper')
+const {
+	LOGIN_FAILURE_REASONS,
+	LOGIN_SOURCES,
+	recordLoginFailure,
+	resolveMissingUserReason,
+} = require('@helpers/loginFailure')
 
 // DTOs
 const UserTransformDTO = require('@dtos/userDTO')
@@ -424,6 +430,10 @@ module.exports = class AdminHelper {
 	 */
 
 	static async login(bodyData, deviceInformation) {
+		// Filled in as the login goes on, so a failure (including an unexpected error) can be reported with context
+		const failureContext = { source: LOGIN_SOURCES.ADMIN_LOGIN, tenantCode: process.env.DEFAULT_TENANT_CODE }
+		const reportFailure = (reason, userId = failureContext.userId) =>
+			recordLoginFailure({ ...failureContext, userId, reason })
 		try {
 			// helper for consistent failure responses
 			const failure = (message, status = httpStatusCode.bad_request) =>
@@ -437,6 +447,7 @@ module.exports = class AdminHelper {
 			const rawIdentifier = (bodyData.identifier || bodyData.email || '').toString().trim()
 			const identifier = rawIdentifier.toLowerCase()
 			if (!identifier) return failure('IDENTIFIER_REQUIRED', httpStatusCode.bad_request)
+			failureContext.identifier = identifier
 
 			// identifier type helpers
 			const isEmail = (str) => /^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$/.test(str)
@@ -467,11 +478,17 @@ module.exports = class AdminHelper {
 			const userInstance = await userQueries.findUserWithOrganization(query, {}, true)
 			let user = userInstance ? userInstance.toJSON() : null
 
-			if (!user) return failure('IDENTIFIER_OR_PASSWORD_INVALID', httpStatusCode.bad_request)
+			if (!user) {
+				const { reason, userId } = await resolveMissingUserReason(userQueries, query)
+				reportFailure(reason, userId)
+				return failure('IDENTIFIER_OR_PASSWORD_INVALID', httpStatusCode.bad_request)
+			}
+			failureContext.userId = user.id
 
 			//Password verification (bcrypt async compare)
 			const isPasswordCorrect = await bcryptJs.compare(bodyData.password, user.password)
 			if (!isPasswordCorrect) {
+				reportFailure(LOGIN_FAILURE_REASONS.INVALID_PASSWORD)
 				return failure('IDENTIFIER_OR_PASSWORD_INVALID', httpStatusCode.bad_request)
 			}
 
@@ -484,12 +501,14 @@ module.exports = class AdminHelper {
 			)
 
 			if (!hasAdminRole) {
+				reportFailure(LOGIN_FAILURE_REASONS.NOT_ADMIN)
 				return failure('IDENTIFIER_OR_PASSWORD_INVALID', httpStatusCode.bad_request)
 			}
 			// 4) Active session limit enforcement (if configured)
 			if (process.env.ALLOWED_ACTIVE_SESSIONS != null) {
 				const activeSessionCount = await userSessionsService.activeUserSessionCounts(user.id)
 				if (activeSessionCount >= Number(process.env.ALLOWED_ACTIVE_SESSIONS)) {
+					reportFailure(LOGIN_FAILURE_REASONS.ACTIVE_SESSION_LIMIT_EXCEEDED)
 					return failure('ACTIVE_SESSION_LIMIT_EXCEEDED', httpStatusCode.not_acceptable)
 				}
 			}
@@ -556,6 +575,7 @@ module.exports = class AdminHelper {
 			})
 		} catch (error) {
 			console.log(error)
+			if (failureContext.identifier) reportFailure(LOGIN_FAILURE_REASONS.INTERNAL_ERROR)
 			throw error
 		}
 	}

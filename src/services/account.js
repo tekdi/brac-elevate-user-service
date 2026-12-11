@@ -40,6 +40,12 @@ const notificationUtils = require('@utils/notification')
 const userHelper = require('@helpers/userHelper')
 const { broadcastEvent } = require('@helpers/eventBroadcasterMain')
 const { use } = require('i18next')
+const {
+	LOGIN_FAILURE_REASONS,
+	LOGIN_SOURCES,
+	recordLoginFailure,
+	resolveMissingUserReason,
+} = require('@helpers/loginFailure')
 
 module.exports = class AccountHelper {
 	/**
@@ -726,6 +732,10 @@ module.exports = class AccountHelper {
 	 */
 
 	static async login(bodyData, deviceInformation, domain) {
+		// Filled in as the login goes on, so a failure (including an unexpected error) can be reported with context
+		const failureContext = { source: LOGIN_SOURCES.USER_LOGIN }
+		const reportFailure = (reason, userId = failureContext.userId) =>
+			recordLoginFailure({ ...failureContext, userId, reason })
 		try {
 			const notFoundResponse = (message) =>
 				responses.failureResponse({
@@ -761,6 +771,8 @@ module.exports = class AccountHelper {
 					responseCode: 'CLIENT_ERROR',
 				})
 			}
+			failureContext.tenantCode = tenantDetail.code
+			failureContext.identifier = identifier
 
 			// Prepare query based on identifier type
 			const query = {
@@ -782,17 +794,21 @@ module.exports = class AccountHelper {
 			let user = userInstance ? userInstance.toJSON() : null
 
 			if (!user) {
+				const { reason, userId } = await resolveMissingUserReason(userQueries, query)
+				reportFailure(reason, userId)
 				return responses.failureResponse({
 					message: 'IDENTIFIER_OR_PASSWORD_INVALID',
 					statusCode: httpStatusCode.bad_request,
 					responseCode: 'CLIENT_ERROR',
 				})
 			}
+			failureContext.userId = user.id
 
 			// Check active session limit
 			if (process.env.ALLOWED_ACTIVE_SESSIONS != null) {
 				const activeSessionCount = await userSessionsService.activeUserSessionCounts(user.id)
 				if (activeSessionCount >= process.env.ALLOWED_ACTIVE_SESSIONS) {
+					reportFailure(LOGIN_FAILURE_REASONS.ACTIVE_SESSION_LIMIT_EXCEEDED)
 					return responses.failureResponse({
 						message: 'ACTIVE_SESSION_LIMIT_EXCEEDED',
 						statusCode: httpStatusCode.not_acceptable,
@@ -804,6 +820,7 @@ module.exports = class AccountHelper {
 			// Verify password
 			const isPasswordCorrect = await bcryptJs.compare(bodyData.password, user.password)
 			if (!isPasswordCorrect) {
+				reportFailure(LOGIN_FAILURE_REASONS.INVALID_PASSWORD)
 				return responses.failureResponse({
 					message: 'IDENTIFIER_OR_PASSWORD_INVALID',
 					statusCode: httpStatusCode.bad_request,
@@ -906,6 +923,8 @@ module.exports = class AccountHelper {
 				result,
 			})
 		} catch (error) {
+			// Only report once we know the tenant, so the event can reach that tenant's admins
+			if (failureContext.tenantCode) reportFailure(LOGIN_FAILURE_REASONS.INTERNAL_ERROR)
 			throw error
 		}
 	}
