@@ -255,11 +255,12 @@ async function validateInput(input, validationData, modelName, skipValidation = 
 			if (field.external_entity_type && fieldValue !== undefined) {
 				let verifyExternalEntityFlag = false
 				if (field.data_type == 'ARRAY' || field.data_type == 'ARRAY[STRING]') {
-					fieldValue.forEach(async (key) => {
+					// Awaited one by one, so every invalid id is reported before validateInput returns
+					for (const key of fieldValue) {
 						verifyExternalEntityFlag = await verifyExternalEntity(key, field, tenantCode)
 						if (!verifyExternalEntityFlag)
 							addError(field, fieldValue, false, `'${key}' is an invalid ${field.value} entity!`)
-					})
+					}
 				} else {
 					verifyExternalEntityFlag = await verifyExternalEntity(fieldValue, field, tenantCode)
 					if (!verifyExternalEntityFlag)
@@ -417,9 +418,10 @@ const verifyExternalEntity = async (fieldValue, matchedEntity, tenantCode) => {
 				},
 			}
 		)
+		// meta.entityType lets a field point at another entity type, e.g. work_provinces holds province entities
 		return (
 			result?.data?.result?.[0]?._id === fieldValue &&
-			result?.data?.result?.[0]?.entityType == matchedEntity.value
+			result?.data?.result?.[0]?.entityType == (matchedEntity.meta?.entityType || matchedEntity.value)
 		)
 	} catch {
 		return false
