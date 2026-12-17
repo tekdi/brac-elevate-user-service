@@ -1,0 +1,44 @@
+name: BRAC DEV Deployment
+on:
+  workflow_run:
+    workflows:
+      - Build & Push Multi-Arch Docker Image
+    branches:
+      - develop
+    types:
+      - completed
+permissions:
+  contents: read
+jobs:
+  deploy:
+    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy Stack
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.HOST_NAME_DEV }}
+          username: ${{ secrets.USERNAME }}
+          key: ${{ secrets.SSH_KEY }}
+          port: ${{ secrets.PORT }}
+
+          script: |
+            set -e
+
+            cd "${{ secrets.TARGET_DIR_DEV }}"
+
+            echo "Starting BRAC User Service deployment..."
+
+            # Backup existing environment
+            if [ -f .env ]; then
+              cp -p .env .env-bkp
+            fi
+
+            # Write environment file safely
+            cat > .env << 'EOF'
+            ${{ secrets.DEV_ENV_BRAC }}
+            EOF
+
+            ./deploy.sh
+
+            echo "BRAC User Service deployment completed successfully."
